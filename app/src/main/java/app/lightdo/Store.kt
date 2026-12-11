@@ -43,7 +43,8 @@ data class Task(
 )
 
 data class Note(val id: Long, val title: String, val body: String, val updated: Long = System.currentTimeMillis(), val tags: String = "",
-    val images: String = "", val marks: String = "")
+    val images: String = "", val marks: String = "",
+    val links: String = "")
 
 class Store(private val context: Context) {
     private val prefs = context.getSharedPreferences("lightdo", Context.MODE_PRIVATE)
@@ -137,7 +138,7 @@ class Store(private val context: Context) {
         JSONArray(prefs.getString("notes", "[]")).forEachObject {
             val id = it.getLong("id")
             notes.add(Note(id, it.getString("title"), it.getString("body"), it.optLong("updated", id), it.optString("tags"),
-                it.optString("images"), it.optString("marks")))
+                it.optString("images"), it.optString("marks"), it.optString("links")))
         }
         val saved = JSONArray(prefs.getString("lists", "[]"))
         for (i in 0 until saved.length()) customLists.add(saved.getString(i))
@@ -214,7 +215,7 @@ class Store(private val context: Context) {
         val n = JSONArray()
         notes.forEach {
             n.put(JSONObject().put("id", it.id).put("title", it.title).put("body", it.body).put("updated", it.updated).put("tags", it.tags)
-                .put("images", it.images).put("marks", it.marks))
+                .put("images", it.images).put("marks", it.marks).put("links", it.links))
         }
         val l = JSONArray()
         customLists.forEach { l.put(it) }
