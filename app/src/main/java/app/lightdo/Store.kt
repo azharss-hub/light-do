@@ -39,6 +39,7 @@ data class Task(
     val images: String = "",
     /** Ids of mentioned notes, comma separated. Notes read these to list their tasks. */
     val links: String = "",
+    val desc: String = "",
 )
 
 data class Note(val id: Long, val title: String, val body: String, val updated: Long = System.currentTimeMillis(), val tags: String = "",
@@ -75,6 +76,50 @@ class Store(private val context: Context) {
         prefs.edit().putString("toolOrder", order).apply()
     }
 
+    var layout by mutableStateOf(prefs.getString("layout", "List") ?: "List")
+        private set
+    var hideDone by mutableStateOf(prefs.getBoolean("hideDone", false))
+        private set
+
+    fun pickLayout(value: String) {
+        layout = value
+        prefs.edit().putString("layout", value).apply()
+    }
+
+    fun toggleHideDone() {
+        hideDone = !hideDone
+        prefs.edit().putBoolean("hideDone", hideDone).apply()
+    }
+
+    fun setEmoji(name: String, emoji: String) {
+        prefs.edit().putString("emoji:$name", emoji).apply()
+        val i = customLists.indexOf(name)
+        if (i >= 0) {
+            customLists.removeAt(i)
+            customLists.add(i, name)
+        }
+    }
+
+    fun renameList(old: String, new: String): Boolean {
+        val i = customLists.indexOf(old)
+        if (i < 0 || new.isBlank() || new in listOf("All Tasks", "Today", "Reminders") ||
+            allLists.any { it.second.equals(new, ignoreCase = true) }
+        ) return false
+        prefs.edit().putString("emoji:$new", emojiFor(old)).remove("emoji:$old").apply()
+        customLists[i] = new
+        tasks.indices.forEach { if (tasks[it].list == old) tasks[it] = tasks[it].copy(list = new) }
+        save()
+        return true
+    }
+
+    /** Removes a folder; its tasks move to Inbox. */
+    fun deleteList(name: String) {
+        if (!customLists.remove(name)) return
+        prefs.edit().remove("emoji:$name").apply()
+        tasks.indices.forEach { if (tasks[it].list == name) tasks[it] = tasks[it].copy(list = "Inbox") }
+        save()
+    }
+
     fun toggleNoteRows() {
         noteRows = !noteRows
         prefs.edit().putBoolean("noteRows", noteRows).apply()
@@ -87,7 +132,7 @@ class Store(private val context: Context) {
                 it.optInt("quadrant", if (it.optBoolean("flag")) 1 else 0),
                 if (it.has("remind")) it.getLong("remind") else null,
                 it.optBoolean("pinned"), it.optString("tags"), it.optString("subtasks"),
-                it.optString("images"), it.optString("links")))
+                it.optString("images"), it.optString("links"), it.optString("desc")))
         }
         JSONArray(prefs.getString("notes", "[]")).forEachObject {
             val id = it.getLong("id")
@@ -164,7 +209,7 @@ class Store(private val context: Context) {
             t.put(JSONObject().put("id", it.id).put("title", it.title).put("list", it.list)
                 .put("due", it.due).put("done", it.done).put("quadrant", it.quadrant).put("remind", it.remind).put("pinned", it.pinned)
                 .put("tags", it.tags).put("subtasks", it.subtasks)
-                .put("images", it.images).put("links", it.links))
+                .put("images", it.images).put("links", it.links).put("desc", it.desc))
         }
         val n = JSONArray()
         notes.forEach {
@@ -253,7 +298,7 @@ class ReminderReceiver : BroadcastReceiver() {
         val open = PendingIntent.getActivity(context, 0, Intent(context, MainActivity::class.java),
             PendingIntent.FLAG_IMMUTABLE)
         val notification = Notification.Builder(context, "reminders")
-            .setSmallIcon(R.drawable.ic_launcher)
+            .setSmallIcon(R.drawable.ic_launcher_foreground)
             .setContentTitle("Reminder")
             .setContentText(intent.getStringExtra("text"))
             .setContentIntent(open)
