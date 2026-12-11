@@ -2,7 +2,13 @@
 
 package app.lightdo
 
+import android.Manifest
+import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
@@ -40,6 +46,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import java.time.Instant
 import java.time.LocalDate
+import java.time.LocalDateTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
@@ -112,19 +119,25 @@ fun LightDoApp(store: Store) {
             ) {
                 val list = openList
                 when {
-                    list == "Today" -> {
-                        Title("Today")
-                        val today = LocalDate.now().toEpochDay()
-                        TaskGroup(store, store.tasks.filter { it.due != null && it.due <= today && it.list != WONT_DO }, openTask)
-                    }
                     list != null -> {
+                        val today = LocalDate.now().toEpochDay()
+                        val shown = when (list) {
+                            "Today" -> store.tasks.filter { it.due != null && it.due <= today && it.list != WONT_DO }
+                            "All Tasks" -> store.tasks.filter { it.list != WONT_DO }
+                            else -> store.tasks.filter { it.list == list }
+                        }
                         Title(list)
-                        TaskGroup(store, store.tasks.filter { it.list == list }, openTask)
+                        TextButton(onClick = { store.toggleMatrixView() }) {
+                            Text(if (store.matrixView) "Layout: Matrix" else "Layout: List")
+                        }
+                        if (store.matrixView) Matrix(store, shown, openTask) else TaskGroup(store, shown, openTask)
                     }
                     tab == Tab.Home -> Home(store, { openList = it }, { go(Tab.Notes) })
                     tab == Tab.Lists -> {
                         Title("Lists")
+                        Group { Row2("All Tasks", "List or Eisenhower matrix") { openList = "All Tasks" } }
                         ListGroup(store, store.allLists) { openList = it }
+                        AddList(store)
                     }
                     tab == Tab.Notes -> Notes(store, { go(Tab.Search) }) { noteId = it }
                     tab == Tab.Calendar -> CalendarScreen(store, openTask)
@@ -220,10 +233,9 @@ private fun Home(store: Store, openList: (String) -> Unit, openNotes: () -> Unit
             listOf(Color(0xFF9B4DE8), Color(0xFF5B86E5)), Modifier.weight(1f)) { openList("Inbox") }
     }
     Group { Row2("📝  Notes", "Quick Notes & Ideas", openNotes) }
-    Header("Campus")
-    ListGroup(store, campusLists, openList)
-    Header("Personal")
-    ListGroup(store, store.personalLists, openList)
+    Header("My Lists")
+    if (store.userLists.isNotEmpty()) ListGroup(store, store.userLists, openList)
+    AddList(store)
 }
 
 @Composable
@@ -269,7 +281,8 @@ private fun TaskGroup(store: Store, tasks: kotlin.collections.List<Task>, open: 
                             maxLines = 1, overflow = TextOverflow.Ellipsis)
                         if (task.tags.isNotBlank()) Text(task.tags, color = Blue, fontSize = 13.sp)
                     }
-                    if (task.flag) Icon(FlagIcon, "Flagged", Modifier.padding(end = 8.dp).size(16.dp), tint = Red)
+                    if (task.quadrant > 0) Icon(FlagIcon, quadrants[task.quadrant].first,
+                        Modifier.padding(end = 8.dp).size(16.dp), tint = quadrants[task.quadrant].second)
                     task.due?.let {
                         val late = !task.done && it < LocalDate.now().toEpochDay()
                         Text(dueLabel(it), color = if (late) Red else Gray, fontSize = 13.sp)
@@ -317,6 +330,7 @@ private fun Notes(store: Store, search: () -> Unit, open: (Long) -> Unit) {
             Title("All notes")
             Text(if (count == 1) "1 note" else "$count notes", color = Gray)
         }
+        TextButton(onClick = { store.toggleNoteRows() }) { Text(if (store.noteRows) "Grid" else "List") }
         IconButton(onClick = search) { Icon(Icons.Filled.Search, "Search") }
     }
     Column(
@@ -330,7 +344,17 @@ private fun Notes(store: Store, search: () -> Unit, open: (Long) -> Unit) {
             Text("Last updated ${noteDate(it)}", color = Color.White, fontSize = 13.sp)
         }
     }
-    NoteGrid(store.notes.sortedByDescending { it.updated }, open)
+    val sorted = store.notes.sortedByDescending { it.updated }
+    if (!store.noteRows) {
+        NoteGrid(sorted, open)
+    } else if (sorted.isNotEmpty()) {
+        Group {
+            sorted.forEach { note ->
+                Row2(note.title.ifBlank { "Text note" },
+                    noteDate(note.updated) + "  " + note.tags.ifBlank { note.body.replace('\n', ' ') }) { open(note.id) }
+            }
+        }
+    }
 }
 
 @Composable
@@ -352,7 +376,7 @@ private fun SearchScreen(store: Store, openTask: (Long) -> Unit, openNote: (Long
         placeholder = { Text("Tasks and notes") })
     if (query.isNotBlank()) {
         TaskGroup(store, store.tasks.filter { (it.title + " " + it.tags).contains(query, ignoreCase = true) }, openTask)
-        NoteGrid(store.notes.filter { (it.title + "\n" + it.body).contains(query, ignoreCase = true) }, openNote)
+        NoteGrid(store.notes.filter { (it.title + "\n" + it.body + "\n" + it.tags).contains(query, ignoreCase = true) }, openNote)
     }
 }
 
@@ -366,7 +390,7 @@ private fun plainField() = TextFieldDefaults.colors(
 
 /** Each line of [text] is one item, prefixed with OPEN or CHECKED. */
 @Composable
-private fun Checklist(text: String, onChange: (String) -> Unit) {
+private fun Checklist(text: String, remindable: Boolean = false, onChange: (String) -> Unit) {
     val lines = if (text.isEmpty()) emptyList() else text.split("\n")
     var focusLine by remember { mutableStateOf(-1) }
     fun replace(change: MutableList<String>.() -> Unit) = onChange(lines.toMutableList().apply(change).joinToString("\n"))
@@ -378,7 +402,13 @@ private fun Checklist(text: String, onChange: (String) -> Unit) {
     lines.forEachIndexed { i, line ->
         val checked = line.startsWith(CHECKED)
         val prefix = if (checked) CHECKED else OPEN
-        val content = line.removePrefix(CHECKED).removePrefix(OPEN)
+        val rest = line.removePrefix(CHECKED).removePrefix(OPEN)
+        val content = rest.substringBefore(AT)
+        val at = rest.substringAfter(AT, "").toLongOrNull()
+        val suffix = if (at == null) "" else AT + at
+        val ask = rememberReminderPicker { time ->
+            replace { set(i, prefix + content + (if (time == null) "" else AT + time)) }
+        }
         val focus = remember { FocusRequester() }
         LaunchedEffect(focusLine) {
             if (focusLine == i) {
@@ -387,10 +417,10 @@ private fun Checklist(text: String, onChange: (String) -> Unit) {
             }
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Checkbox(checked, { on -> replace { set(i, (if (on) CHECKED else OPEN) + content) } })
+            Checkbox(checked, { on -> replace { set(i, (if (on) CHECKED else OPEN) + rest) } })
             BasicTextField(
                 value = content,
-                onValueChange = { value -> replace { set(i, prefix + value.replace("\n", " ")) } },
+                onValueChange = { value -> replace { set(i, prefix + value.replace("\n", " ") + suffix) } },
                 modifier = Modifier.weight(1f).focusRequester(focus),
                 singleLine = true,
                 textStyle = TextStyle(fontSize = 16.sp, color = if (checked) Gray else Color.Black,
@@ -398,6 +428,11 @@ private fun Checklist(text: String, onChange: (String) -> Unit) {
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
                 keyboardActions = KeyboardActions(onNext = { insert(i + 1) }),
             )
+            if (remindable) {
+                TextButton(onClick = { ask(at) }) {
+                    Text(if (at == null) "⏰" else timeLabel(at), fontSize = 12.sp)
+                }
+            }
             IconButton(onClick = { replace { removeAt(i) } }) { Icon(Icons.Filled.Close, "Remove", tint = Gray) }
         }
     }
@@ -409,8 +444,9 @@ private fun NoteEditor(store: Store, id: Long, close: () -> Unit) {
     val existing = store.notes.firstOrNull { it.id == id }
     var title by rememberSaveable(id) { mutableStateOf(existing?.title ?: "") }
     var body by rememberSaveable(id) { mutableStateOf(existing?.body ?: "") }
+    var tags by rememberSaveable(id) { mutableStateOf(existing?.tags ?: "") }
     // Saved on every change so nothing is lost if the app is closed.
-    fun save() = store.putNote(Note(id, title, body))
+    fun save() = store.putNote(Note(id, title, body, tags = tags))
     BackHandler(onBack = close)
 
     Column(Modifier.fillMaxSize().background(Card).systemBarsPadding().imePadding().padding(16.dp)) {
@@ -430,6 +466,9 @@ private fun NoteEditor(store: Store, id: Long, close: () -> Unit) {
         TextField(title, { title = it; save() }, Modifier.fillMaxWidth(), singleLine = true,
             colors = plainField(), textStyle = TextStyle(fontSize = 22.sp, fontWeight = FontWeight.Bold),
             placeholder = { Text("Title", fontSize = 22.sp) })
+        TextField(tags, { tags = it; save() }, Modifier.fillMaxWidth(), singleLine = true,
+            colors = plainField(), textStyle = TextStyle(fontSize = 14.sp, color = Blue),
+            placeholder = { Text("#tags", fontSize = 14.sp) })
         if (isChecklist(body)) {
             Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
                 Checklist(body) { body = it; save() }
@@ -456,7 +495,6 @@ private fun DueDialog(current: Long?, dismiss: () -> Unit, pick: (Long?) -> Unit
 @Composable
 private fun MoveSheet(store: Store, current: String, dismiss: () -> Unit, pick: (String) -> Unit) {
     var query by remember { mutableStateOf("") }
-    var campusOpen by remember { mutableStateOf(true) }
     var newList by remember { mutableStateOf<String?>(null) }
 
     ModalBottomSheet(onDismissRequest = dismiss, containerColor = Background) {
@@ -469,23 +507,15 @@ private fun MoveSheet(store: Store, current: String, dismiss: () -> Unit, pick: 
                 placeholder = { Text("Search") })
             Group {
                 @Composable
-                fun Item(emoji: String, name: String, indent: Int = 0) {
+                fun Item(emoji: String, name: String) {
                     if (!name.contains(query, ignoreCase = true)) return
-                    Row(Modifier.fillMaxWidth().clickable { pick(name) }.padding(start = (16 + indent).dp, end = 16.dp)
-                        .padding(vertical = 14.dp)) {
+                    Row(Modifier.fillMaxWidth().clickable { pick(name) }.padding(horizontal = 16.dp, vertical = 14.dp)) {
                         Text(emoji, Modifier.width(36.dp))
                         Text(name, Modifier.weight(1f))
                         if (name == current) Icon(Icons.Filled.Check, "Selected", tint = Blue)
                     }
                 }
-                Item("📥", "Inbox")
-                Row(Modifier.fillMaxWidth().clickable { campusOpen = !campusOpen }.padding(16.dp)) {
-                    Text("🏛️", Modifier.width(36.dp))
-                    Text("Campus", Modifier.weight(1f))
-                    Icon(if (campusOpen) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowDown, null, tint = Gray)
-                }
-                if (campusOpen || query.isNotBlank()) campusLists.forEach { (emoji, name) -> Item(emoji, name, 28) }
-                store.personalLists.forEach { (emoji, name) -> Item(emoji, name) }
+                store.allLists.forEach { (emoji, name) -> Item(emoji, name) }
                 val draft = newList
                 if (draft == null) {
                     TextButton(onClick = { newList = "" }, Modifier.padding(8.dp)) { Text("+ Add List") }
@@ -514,14 +544,14 @@ private fun QuickAdd(
     var title by rememberSaveable { mutableStateOf("") }
     var list by rememberSaveable { mutableStateOf(startList) }
     var due by rememberSaveable { mutableStateOf(if (startToday) LocalDate.now().toEpochDay() else null) }
-    var flag by rememberSaveable { mutableStateOf(false) }
+    var quadrant by rememberSaveable { mutableStateOf(0) }
     var pickDate by remember { mutableStateOf(false) }
     var pickList by remember { mutableStateOf(false) }
     val focus = remember { FocusRequester() }
 
     fun submit(expand: Boolean) {
         if (title.isBlank()) return
-        added(store.addTask(title.trim(), list, due?.let { LocalDate.ofEpochDay(it) }, flag), expand)
+        added(store.addTask(title.trim(), list, due?.let { LocalDate.ofEpochDay(it) }, quadrant), expand)
     }
 
     ModalBottomSheet(onDismissRequest = dismiss, containerColor = Card, dragHandle = null) {
@@ -534,10 +564,15 @@ private fun QuickAdd(
                 IconButton(onClick = { pickDate = true }) {
                     Icon(Icons.Filled.DateRange, "Date", tint = if (due != null) Blue else Gray)
                 }
-                IconButton(onClick = { flag = !flag }) { Icon(FlagIcon, "Flag", tint = if (flag) Red else Gray) }
+                FlagButton(quadrant) { quadrant = it }
                 IconButton(onClick = { pickList = true }) { Icon(Icons.AutoMirrored.Filled.List, "Move", tint = Gray) }
-                IconButton(onClick = { submit(true) }, enabled = title.isNotBlank()) {
-                    Icon(Icons.Filled.MoreVert, "More details", tint = Gray)
+                Box {
+                    var more by remember { mutableStateOf(false) }
+                    IconButton(onClick = { more = true }) { Icon(Icons.Filled.MoreVert, "More", tint = Gray) }
+                    DropdownMenu(more, { more = false }) {
+                        DropdownMenuItem(text = { Text("Full screen") }, enabled = title.isNotBlank(),
+                            onClick = { more = false; submit(true) })
+                    }
                 }
                 Spacer(Modifier.weight(1f))
                 Box(
@@ -570,6 +605,7 @@ private fun TaskDetail(store: Store, task: Task, close: () -> Unit, openNote: (L
     var showTags by rememberSaveable(task.id) { mutableStateOf(task.tags.isNotEmpty()) }
     val context = LocalContext.current
     BackHandler(onBack = close)
+    val askReminder = rememberReminderPicker { store.update(task.copy(remind = it)) }
 
     fun addSubtask() = store.update(task.copy(
         subtasks = if (task.subtasks.isEmpty()) OPEN else task.subtasks + "\n" + OPEN))
@@ -583,9 +619,7 @@ private fun TaskDetail(store: Store, task: Task, close: () -> Unit, openNote: (L
                 Icon(Icons.Filled.ArrowDropDown, null, tint = Gray)
             }
             Spacer(Modifier.weight(1f))
-            IconButton(onClick = { store.update(task.copy(flag = !task.flag)) }) {
-                Icon(FlagIcon, "Flag", tint = if (task.flag) Red else Gray)
-            }
+            FlagButton(task.quadrant) { store.update(task.copy(quadrant = it)) }
             IconButton(onClick = { menu = true }) { Icon(Icons.Filled.MoreVert, "More") }
         }
 
@@ -595,6 +629,9 @@ private fun TaskDetail(store: Store, task: Task, close: () -> Unit, openNote: (L
                     Checkbox(task.done, { store.update(task.copy(done = it)) })
                     Text(task.due?.let { dueLabel(it) } ?: "Date", Modifier.weight(1f).clickable { pickDate = true }
                         .padding(vertical = 14.dp), color = if (task.due != null) Blue else Gray)
+                }
+                TextButton(onClick = { askReminder(task.remind) }, Modifier.padding(start = 8.dp)) {
+                    Text(task.remind?.let { "⏰ " + timeLabel(it) } ?: "⏰ Add reminder")
                 }
                 TextField(title, {
                     title = it
@@ -606,7 +643,9 @@ private fun TaskDetail(store: Store, task: Task, close: () -> Unit, openNote: (L
                     TextField(task.tags, { store.update(task.copy(tags = it)) }, Modifier.fillMaxWidth(),
                         singleLine = true, colors = plainField(), placeholder = { Text("#tags") })
                 }
-                if (task.subtasks.isNotEmpty()) Checklist(task.subtasks) { store.update(task.copy(subtasks = it)) }
+                if (task.subtasks.isNotEmpty()) {
+                    Checklist(task.subtasks, remindable = true) { store.update(task.copy(subtasks = it)) }
+                }
             }
         }
 
@@ -628,7 +667,7 @@ private fun TaskDetail(store: Store, task: Task, close: () -> Unit, openNote: (L
                     }
                     ActionTile("Share", Icons.Filled.Share, Color(0xFF10B981)) {
                         val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT,
-                            listOf(task.title, task.subtasks).filter { it.isNotBlank() }.joinToString("\n"))
+                            listOf(task.title, withoutTimes(task.subtasks)).filter { it.isNotBlank() }.joinToString("\n"))
                         context.startActivity(Intent.createChooser(send, null))
                         menu = false
                     }
@@ -641,13 +680,111 @@ private fun TaskDetail(store: Store, task: Task, close: () -> Unit, openNote: (L
                     Row2("Add Subtask", "Break it into smaller steps") { addSubtask(); menu = false }
                     Row2("Convert to Note", "Move this task to Notes") {
                         val id = store.newId()
-                        store.putNote(Note(id, task.title, task.subtasks))
+                        store.putNote(Note(id, task.title, withoutTimes(task.subtasks), tags = task.tags))
                         store.delete(task)
                         openNote(id)
                     }
                     Row2("Tags", "Label this task") { showTags = true; menu = false }
                 }
             }
+        }
+    }
+}
+
+private val quadrants = listOf(
+    "No flag" to Color(0xFF8E8E93),
+    "Urgent & important" to Color(0xFFE5484D),
+    "Important, not urgent" to Color(0xFFF59E0B),
+    "Urgent, not important" to Color(0xFF0A7AFF),
+    "Neither" to Color(0xFF10B981),
+)
+
+@Composable
+private fun FlagButton(quadrant: Int, pick: (Int) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    Box {
+        IconButton(onClick = { open = true }) { Icon(FlagIcon, "Flag", tint = quadrants[quadrant].second) }
+        DropdownMenu(open, { open = false }) {
+            quadrants.forEachIndexed { i, (label, color) ->
+                DropdownMenuItem(text = { Text(label) }, leadingIcon = { Icon(FlagIcon, null, tint = color) },
+                    onClick = { pick(i); open = false })
+            }
+        }
+    }
+}
+
+@Composable
+private fun Matrix(store: Store, tasks: kotlin.collections.List<Task>, open: (Long) -> Unit) {
+    listOf(1, 2, 3, 4).chunked(2).forEach { pair ->
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            pair.forEach { q ->
+                Column(
+                    Modifier.weight(1f).heightIn(min = 180.dp).clip(RoundedCornerShape(16.dp))
+                        .background(Card).padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(quadrants[q].first, color = quadrants[q].second, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                    tasks.filter { it.quadrant == q && !it.done }.forEach { task ->
+                        Text(task.title, Modifier.fillMaxWidth().clickable { open(task.id) },
+                            maxLines = 2, overflow = TextOverflow.Ellipsis, fontSize = 14.sp)
+                    }
+                }
+            }
+        }
+    }
+    Header("Unsorted & done")
+    TaskGroup(store, tasks.filter { it.quadrant == 0 || it.done }, open)
+}
+
+@Composable
+private fun AddList(store: Store) {
+    var name by rememberSaveable { mutableStateOf("") }
+    OutlinedTextField(name, { name = it }, Modifier.fillMaxWidth(), singleLine = true,
+        placeholder = { Text("+ New list") },
+        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+        keyboardActions = KeyboardActions(onDone = {
+            if (name.isNotBlank()) store.addList(name.trim())
+            name = ""
+        }))
+}
+
+private fun withoutTimes(text: String) = text.split("\n").joinToString("\n") { it.substringBefore(AT) }
+
+private fun timeLabel(millis: Long) = Instant.ofEpochMilli(millis).atZone(ZoneId.systemDefault())
+    .format(DateTimeFormatter.ofPattern("d MMM, HH:mm", Locale.ENGLISH))
+
+private fun showDateTime(context: Context, current: Long?, pick: (Long?) -> Unit) {
+    val start = current?.let { Instant.ofEpochMilli(it).atZone(ZoneId.systemDefault()).toLocalDateTime() }
+        ?: LocalDateTime.now().plusHours(1)
+    val dialog = android.app.DatePickerDialog(context, { _, year, month, day ->
+        android.app.TimePickerDialog(context, { _, hour, minute ->
+            pick(LocalDateTime.of(year, month + 1, day, hour, minute)
+                .atZone(ZoneId.systemDefault()).toInstant().toEpochMilli())
+        }, start.hour, start.minute, true).show()
+    }, start.year, start.monthValue - 1, start.dayOfMonth)
+    if (current != null) {
+        dialog.setButton(android.content.DialogInterface.BUTTON_NEUTRAL, "Remove") { _, _ -> pick(null) }
+    }
+    dialog.show()
+}
+
+/** Returns a function that asks for notification permission if needed, then for date and time. */
+@Composable
+private fun rememberReminderPicker(pick: (Long?) -> Unit): (Long?) -> Unit {
+    val context = LocalContext.current
+    val latest by rememberUpdatedState(pick)
+    var pending by remember { mutableStateOf<Long?>(null) }
+    val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+        showDateTime(context, pending) { latest(it) }
+    }
+    return { current ->
+        if (Build.VERSION.SDK_INT >= 33 &&
+            context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            pending = current
+            permission.launch(Manifest.permission.POST_NOTIFICATIONS)
+        } else {
+            showDateTime(context, current) { latest(it) }
         }
     }
 }
