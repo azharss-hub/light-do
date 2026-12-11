@@ -315,6 +315,7 @@ fun NoteEditor(store: Store, id: Long, close: () -> Unit, openTask: (Long) -> Un
     var arranging by remember { mutableStateOf(false) }
     var mentioning by remember { mutableStateOf(false) }
     var tagging by remember { mutableStateOf(false) }
+    var sharing by remember { mutableStateOf(false) }
     var menu by remember { mutableStateOf<String?>(null) }
 
     // Saved on every change so nothing is lost if the app is closed.
@@ -404,6 +405,7 @@ fun NoteEditor(store: Store, id: Long, close: () -> Unit, openTask: (Long) -> Un
             IconButton(onClick = { tagging = true }) {
                 Icon(Ion.Tag, "Tags", Modifier.size(22.dp), tint = tagList(tags).firstOrNull()?.let { tagColor(it) } ?: Gray)
             }
+            IconButton(onClick = { sharing = true }) { Icon(Ion.Share, "Share", Modifier.size(22.dp), tint = Gray) }
             IconButton(onClick = { store.deleteNote(id); close() }) {
                 Icon(Ion.Trash, "Delete", Modifier.size(22.dp), tint = Gray)
             }
@@ -476,6 +478,7 @@ fun NoteEditor(store: Store, id: Long, close: () -> Unit, openTask: (Long) -> Un
         }
     }
 
+    if (sharing) ShareDialog(Document(title.ifBlank { "Note" }, body.text, images)) { sharing = false }
     if (arranging) ArrangeDialog(store) { arranging = false }
     if (tagging) TagDialog(store, tags, { tags = it; save() }) { tagging = false }
     if (drawing) {
