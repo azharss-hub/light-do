@@ -7,6 +7,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
+import android.view.ContextThemeWrapper
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.compose.BackHandler
@@ -38,6 +39,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
+import androidx.emoji2.emojipicker.EmojiPickerView
 import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalDateTime
@@ -839,6 +843,10 @@ private fun AddList(store: Store) {
     var editing by rememberSaveable { mutableStateOf(false) }
     var name by rememberSaveable { mutableStateOf("") }
     var emoji by rememberSaveable { mutableStateOf("📋") }
+    var picking by remember { mutableStateOf(false) }
+    if (picking) {
+        EmojiDialog({ picking = false }) { emoji = it; picking = false }
+    }
     fun add() {
         if (name.isNotBlank()) store.addList(name.trim(), emoji)
         name = ""
@@ -857,14 +865,29 @@ private fun AddList(store: Store) {
                 placeholder = { Text("List name") },
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                 keyboardActions = KeyboardActions(onDone = { add() }))
-            Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp)) {
-                listEmoji.forEach {
-                    Box(Modifier.clip(CircleShape).background(if (it == emoji) Background else Color.Transparent)
-                        .clickable { emoji = it }.padding(8.dp)) { Emoji(it, 28.dp) }
-                }
+            Row(Modifier.fillMaxWidth().clickable { picking = true }.padding(horizontal = 18.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                Emoji(emoji, 30.dp)
+                Text("Choose emoji", Modifier.padding(start = 12.dp), color = Blue)
             }
             TextButton(onClick = { add() }, Modifier.padding(8.dp)) { Text(if (name.isBlank()) "Cancel" else "Create list") }
         }
+    }
+}
+
+/** Every emoji the phone can draw, grouped by category. */
+@Composable
+private fun EmojiDialog(dismiss: () -> Unit, pick: (String) -> Unit) {
+    val latest by rememberUpdatedState(pick)
+    Dialog(onDismissRequest = dismiss) {
+        AndroidView(
+            factory = { context ->
+                EmojiPickerView(ContextThemeWrapper(context, androidx.appcompat.R.style.Theme_AppCompat_Light)).apply {
+                    setOnEmojiPickedListener { latest(it.emoji) }
+                }
+            },
+            modifier = Modifier.fillMaxWidth().height(420.dp).clip(RoundedCornerShape(24.dp)).background(Card),
+        )
     }
 }
 
