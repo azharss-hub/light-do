@@ -1,4 +1,7 @@
-@file:OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+@file:OptIn(
+    androidx.compose.material3.ExperimentalMaterial3Api::class,
+    androidx.compose.foundation.ExperimentalFoundationApi::class,
+)
 
 package app.lightdo
 
@@ -12,6 +15,13 @@ import android.graphics.BitmapFactory
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.MutableTransitionState
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.slideInHorizontally
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
@@ -68,13 +78,13 @@ private fun Modifier.raised(radius: Dp, glow: Color = Color(0x40000000), elevati
 
 private enum class Tab(val label: String, val icon: ImageVector) {
     Home("Home", Ion.Home),
-    Lists("Lists", Ion.Lists),
+    Lists("Folders", Ion.Lists),
     Notes("Notes", Ion.Notes),
     Calendar("Calendar", Ion.Calendar),
     Search("Search", Ion.Search),
 }
 
-private fun dueLabel(day: Long): String {
+fun dueLabel(day: Long): String {
     val date = LocalDate.ofEpochDay(day)
     val today = LocalDate.now()
     return when (date) {
@@ -97,11 +107,11 @@ fun LightDoApp(store: Store) {
     val editingNote = noteId
     val editingTask = store.tasks.firstOrNull { it.id == taskId }
     if (editingNote != null) {
-        NoteEditor(store, editingNote, { noteId = null }) { id -> noteId = null; taskId = id }
+        Entrance { NoteEditor(store, editingNote, { noteId = null }) { id -> noteId = null; taskId = id } }
         return
     }
     if (editingTask != null) {
-        TaskDetail(store, editingTask, { taskId = null }) { id -> noteId = id }
+        Entrance { TaskDetail(store, editingTask, { taskId = null }) { id -> noteId = id } }
         return
     }
 
@@ -113,45 +123,29 @@ fun LightDoApp(store: Store) {
     val openTask: (Long) -> Unit = { taskId = it }
 
     Box(Modifier.fillMaxSize().background(Background)) {
-        key(tab, openList) {
+        Crossfade(targetState = tab to openList, label = "page") { (page, list) ->
             Column(
                 Modifier.fillMaxSize().verticalScroll(rememberScrollState())
                     .statusBarsPadding().padding(horizontal = 20.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                val list = openList
                 when {
-                    list != null -> {
-                        val today = LocalDate.now().toEpochDay()
-                        val shown = when (list) {
-                            "Today" -> store.tasks.filter { it.due != null && it.due <= today && it.list != WONT_DO }
-                            "All Tasks" -> store.tasks.filter { it.list != WONT_DO }
-                            else -> store.tasks.filter { it.list == list }
-                        }
-                        Row(verticalAlignment = Alignment.Bottom) {
-                            Box(Modifier.weight(1f)) { Title(list) }
-                            TagFilter(store, tagFilter) { tagFilter = it }
-                        }
-                        if (list == "Reminders") {
-                            val upcoming = store.tasks.filter { it.remind != null && !it.done }.sortedBy { it.remind }
-                            TaskGroup(store, upcoming, openTask)
-                        } else {
-                            TextButton(onClick = { store.toggleMatrixView() }) {
-                                Text(if (store.matrixView) "Layout: Matrix" else "Layout: List")
-                            }
-                            val filtered = shown.filter { tagFilter == null || tagFilter in tagList(it.tags) }
-                            if (store.matrixView) Matrix(store, filtered, openTask) else TaskGroup(store, filtered, openTask)
-                        }
+                    list == "Reminders" -> {
+                        Title(list)
+                        TaskGroup(store, store.tasks.filter { it.remind != null && !it.done }.sortedBy { it.remind }, openTask)
                     }
-                    tab == Tab.Home -> Home(store, { openList = it }, { go(Tab.Notes) }, { go(Tab.Search) })
-                    tab == Tab.Lists -> {
-                        Title("Lists")
-                        Group { Row2("All Tasks", "List or Eisenhower matrix") { openList = "All Tasks" } }
+                    list != null -> FolderPage(store, list, tagFilter, { tagFilter = it }, openTask, { adding = true }) {
+                        openList = it
+                    }
+                    page == Tab.Home -> Home(store, { openList = it }, { go(Tab.Notes) }, { go(Tab.Search) })
+                    page == Tab.Lists -> {
+                        Title("Folders")
+                        Group { Row2("All Tasks", "Everything in one place") { openList = "All Tasks" } }
                         ListGroup(store, store.allLists) { openList = it }
                         AddList(store)
                     }
-                    tab == Tab.Notes -> Notes(store, { go(Tab.Search) }) { noteId = it }
-                    tab == Tab.Calendar -> CalendarScreen(store, day, { day = it }, tagFilter, { tagFilter = it }, openTask)
+                    page == Tab.Notes -> Notes(store, { go(Tab.Search) }) { noteId = it }
+                    page == Tab.Calendar -> CalendarScreen(store, day, { day = it }, tagFilter, { tagFilter = it }, openTask)
                     else -> SearchScreen(store, openTask) { noteId = it }
                 }
                 Spacer(Modifier.navigationBarsPadding().height(150.dp))
@@ -172,10 +166,11 @@ fun LightDoApp(store: Store) {
                 Modifier.fillMaxWidth().shadow(10.dp, CircleShape).background(Card.copy(alpha = 0.96f), CircleShape).padding(4.dp),
             ) {
                 Tab.entries.forEach {
-                    val color = if (it == tab) Pink else Gray
+                    val color by animateColorAsState(if (it == tab) Pink else Gray, label = "tab")
+                    val pill by animateColorAsState(if (it == tab) Color(0xFFEDEDF2) else Color.Transparent, label = "pill")
                     Column(
                         Modifier.weight(1f).clip(CircleShape)
-                            .background(if (it == tab) Color(0xFFEDEDF2) else Color.Transparent)
+                            .background(pill)
                             .clickable { go(it) }.padding(vertical = 6.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
@@ -201,17 +196,26 @@ fun LightDoApp(store: Store) {
     }
 }
 
+/** Slides and fades its content in. */
 @Composable
-private fun Title(text: String) =
+private fun Entrance(content: @Composable () -> Unit) {
+    val state = remember { MutableTransitionState(false).apply { targetState = true } }
+    Box(Modifier.fillMaxSize().background(Background)) {
+        AnimatedVisibility(state, enter = fadeIn() + slideInHorizontally { it / 4 }) { content() }
+    }
+}
+
+@Composable
+fun Title(text: String) =
     Text(text, Modifier.padding(top = 8.dp), fontSize = 32.sp, fontWeight = FontWeight.Bold)
 
 @Composable
-private fun Header(text: String) =
+fun Header(text: String) =
     Text(text, Modifier.padding(top = 6.dp), fontSize = 19.sp, fontWeight = FontWeight.SemiBold)
 
 @Composable
-private fun Group(content: @Composable ColumnScope.() -> Unit) =
-    Column(Modifier.fillMaxWidth().raised(18.dp).background(Card), content = content)
+fun Group(content: @Composable ColumnScope.() -> Unit) =
+    Column(Modifier.fillMaxWidth().raised(18.dp).background(Card).animateContentSize(), content = content)
 
 @Composable
 private fun Row2(title: String, subtitle: String, emoji: String? = null, onClick: () -> Unit) =
@@ -269,7 +273,7 @@ private fun Home(store: Store, openList: (String) -> Unit, openNotes: () -> Unit
             Icon(Ion.Next, null, Modifier.size(18.dp), tint = Color(0xFFC7C7CC))
         }
     }
-    Header("My Lists")
+    Header("My Folders")
     if (store.userLists.isNotEmpty()) ListGroup(store, store.userLists, openList)
     AddList(store)
 }
@@ -296,22 +300,36 @@ private fun QuickCard(
     }
 
 @Composable
-private fun ListGroup(store: Store, lists: List<Pair<String, String>>, open: (String) -> Unit) = Group {
+private fun ListGroup(store: Store, lists: List<Pair<String, String>>, open: (String) -> Unit) {
+    var options by remember { mutableStateOf<String?>(null) }
+    Group {
     lists.forEachIndexed { i, (emoji, name) ->
         if (i > 0) HorizontalDivider(Modifier.padding(start = 50.dp), color = Background)
-        Row(Modifier.fillMaxWidth().clickable { open(name) }.padding(horizontal = 14.dp, vertical = 11.dp),
+        val custom = store.userLists.any { it.second == name }
+        Row(Modifier.fillMaxWidth()
+            .combinedClickable(onClick = { open(name) }, onLongClick = { if (custom) options = name })
+            .padding(horizontal = 14.dp, vertical = 11.dp),
             verticalAlignment = Alignment.CenterVertically) {
             Emoji(emoji)
             Spacer(Modifier.width(12.dp))
             Text(name, Modifier.weight(1f), fontWeight = FontWeight.SemiBold)
             val count = store.tasks.count { it.list == name && !it.done }
             if (count > 0) Text("$count", color = Gray)
+            if (custom) Icon(Ion.More, "Folder options", Modifier.padding(start = 8.dp).clip(CircleShape)
+                .clickable { options = name }.padding(4.dp).size(18.dp), tint = Gray)
         }
     }
 }
+    options?.let { FolderOptions(store, it, { options = null }, {}) { folder, _ -> open(folder) } }
+}
 
 @Composable
-private fun TaskGroup(store: Store, tasks: kotlin.collections.List<Task>, open: (Long) -> Unit) {
+fun TaskGroup(
+    store: Store,
+    tasks: kotlin.collections.List<Task>,
+    open: (Long) -> Unit,
+    selected: Set<Long>? = null,
+) {
     if (tasks.isEmpty()) {
         Text("No tasks yet", color = Gray)
         return
@@ -323,12 +341,21 @@ private fun TaskGroup(store: Store, tasks: kotlin.collections.List<Task>, open: 
                     Modifier.fillMaxWidth().clickable { open(task.id) }.padding(end = 16.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    RoundCheck(task.done) { store.update(task.copy(done = it)) }
+                    if (selected != null) RoundCheck(task.id in selected) { open(task.id) }
+                    else RoundCheck(task.done) { store.update(task.copy(done = it)) }
                     Column(Modifier.weight(1f).padding(vertical = 12.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             if (task.pinned) Emoji("📌", 16.dp)
                             Text(task.title, textDecoration = if (task.done) TextDecoration.LineThrough else null,
                                 maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        if (task.desc.isNotBlank()) {
+                            Text(task.desc.replace('\n', ' '), color = Gray, fontSize = 13.sp, maxLines = 1,
+                                overflow = TextOverflow.Ellipsis)
+                        }
+                        if (task.subtasks.isNotEmpty()) {
+                            val lines = task.subtasks.split("\n")
+                            Text("${lines.count { it.startsWith(CHECKED) }}/${lines.size} subtasks", color = Blue, fontSize = 12.sp)
                         }
                         val tags = tagList(task.tags)
                         if (tags.isNotEmpty() || task.images.isNotEmpty()) {
@@ -622,7 +649,7 @@ private fun MoveSheet(store: Store, current: String, dismiss: () -> Unit, pick: 
                     }
                 }
                 store.allLists.forEach { (emoji, name) -> Item(emoji, name) }
-                TextButton(onClick = { creating = true }, Modifier.padding(8.dp)) { Text("+ Add List") }
+                TextButton(onClick = { creating = true }, Modifier.padding(8.dp)) { Text("+ Add Folder") }
             }
         }
     }
@@ -644,13 +671,14 @@ private fun QuickAdd(
     var pickDate by remember { mutableStateOf(false) }
     var pickList by remember { mutableStateOf(false) }
     var images by rememberSaveable { mutableStateOf("") }
+    var desc by rememberSaveable { mutableStateOf("") }
     val pickImage = rememberImagePicker { images = addPicture(images, it) }
     val focus = remember { FocusRequester() }
 
     fun submit(expand: Boolean) {
         if (title.isBlank()) return
         val id = store.addTask(title.trim(), list, due?.let { LocalDate.ofEpochDay(it) }, quadrant)
-        if (images.isNotEmpty()) store.tasks.firstOrNull { it.id == id }?.let { store.update(it.copy(images = images)) }
+        store.tasks.firstOrNull { it.id == id }?.let { store.update(it.copy(images = images, desc = desc.trim())) }
         added(id, expand)
     }
 
@@ -659,6 +687,8 @@ private fun QuickAdd(
             TextField(title, { title = it }, Modifier.fillMaxWidth().focusRequester(focus), colors = plainField(),
                 placeholder = { Text("What would you like to do?") })
             LaunchedEffect(Unit) { focus.requestFocus() }
+            TextField(desc, { desc = it }, Modifier.fillMaxWidth(), colors = plainField(), maxLines = 3,
+                placeholder = { Text("Description", color = Gray) })
             Text(list + (due?.let { " • " + dueLabel(it) } ?: "") + pictures(images).size.let { if (it > 0) " • $it image" else "" }, Modifier.padding(start = 16.dp), color = Gray, fontSize = 13.sp)
             Row(verticalAlignment = Alignment.CenterVertically) {
                 IconButton(onClick = { pickDate = true }) {
@@ -707,9 +737,10 @@ private fun TaskDetail(store: Store, task: Task, close: () -> Unit, openNote: (L
     var menu by remember { mutableStateOf(false) }
     var tagging by remember { mutableStateOf(false) }
     var mentioning by remember { mutableStateOf(false) }
+    var sharing by remember { mutableStateOf(false) }
+    var desc by rememberSaveable(task.id) { mutableStateOf(task.desc) }
     val pickImage = rememberImagePicker { store.update(task.copy(images = addPicture(task.images, it))) }
     val mentioned = store.notes.filter { it.id in linkIds(task.links) }.map { it.id to it.title.ifBlank { "Text note" } }
-    val context = LocalContext.current
     BackHandler(onBack = close)
     val askReminder = rememberReminderPicker { store.update(task.copy(remind = it)) }
 
@@ -750,6 +781,9 @@ private fun TaskDetail(store: Store, task: Task, close: () -> Unit, openNote: (L
                 }, Modifier.fillMaxWidth(), colors = plainField(),
                     textStyle = TextStyle(fontSize = 22.sp, fontWeight = FontWeight.Bold),
                     placeholder = { Text("What would you like to do?") })
+                HorizontalDivider(Modifier.padding(horizontal = 16.dp), color = Background)
+                TextField(desc, { desc = it; store.update(task.copy(desc = it)) }, Modifier.fillMaxWidth(),
+                    colors = plainField(), placeholder = { Text("Add note or description…", color = Gray) })
                 if (tagList(task.tags).isNotEmpty()) {
                     Row(Modifier.fillMaxWidth().clickable { tagging = true }.padding(horizontal = 16.dp, vertical = 6.dp),
                         horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -788,6 +822,10 @@ private fun TaskDetail(store: Store, task: Task, close: () -> Unit, openNote: (L
             mentioning = false
         }
     }
+    if (sharing) {
+        ShareDialog(Document(task.title, listOf(task.desc, withoutTimes(task.subtasks)).filter { it.isNotBlank() }
+            .joinToString("\n"), task.images)) { sharing = false }
+    }
     if (pickDate) DueDialog(task.due, { pickDate = false }) { store.update(task.copy(due = it)); pickDate = false }
     if (pickList) MoveSheet(store, task.list, { pickList = false }) { store.update(task.copy(list = it)); pickList = false }
     if (menu) {
@@ -798,12 +836,7 @@ private fun TaskDetail(store: Store, task: Task, close: () -> Unit, openNote: (L
                     ActionTile(if (task.pinned) "Unpin" else "Pin", Ion.Pin, Color(0xFFF59E0B)) {
                         store.update(task.copy(pinned = !task.pinned)); menu = false
                     }
-                    ActionTile("Share", Ion.Share, Color(0xFF10B981)) {
-                        val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT,
-                            listOf(task.title, withoutTimes(task.subtasks)).filter { it.isNotBlank() }.joinToString("\n"))
-                        context.startActivity(Intent.createChooser(send, null))
-                        menu = false
-                    }
+                    ActionTile("Share", Ion.Share, Color(0xFF10B981)) { sharing = true; menu = false }
                     ActionTile("Won't Do", Ion.Close, Color(0xFF6366F1)) {
                         store.update(task.copy(list = WONT_DO)); menu = false; close()
                     }
@@ -813,7 +846,8 @@ private fun TaskDetail(store: Store, task: Task, close: () -> Unit, openNote: (L
                     Row2("Add Subtask", "Break it into smaller steps") { addSubtask(); menu = false }
                     Row2("Convert to Note", "Move this task to Notes") {
                         val id = store.newId()
-                        store.putNote(Note(id, task.title, withoutTimes(task.subtasks), tags = task.tags, images = task.images))
+                        store.putNote(Note(id, task.title, listOf(task.desc, withoutTimes(task.subtasks)).filter { it.isNotBlank() }
+                            .joinToString("\n"), tags = task.tags, images = task.images))
                         store.delete(task)
                         openNote(id)
                     }
@@ -847,7 +881,7 @@ private fun FlagButton(quadrant: Int, pick: (Int) -> Unit) {
 }
 
 @Composable
-private fun Matrix(store: Store, tasks: kotlin.collections.List<Task>, open: (Long) -> Unit) {
+fun Matrix(store: Store, tasks: kotlin.collections.List<Task>, open: (Long) -> Unit) {
     listOf(1, 2, 3, 4).chunked(2).forEach { pair ->
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             pair.forEach { q ->
@@ -876,7 +910,7 @@ private fun AddList(store: Store) {
         Row(Modifier.fillMaxWidth().clickable { creating = true }.padding(18.dp),
             verticalAlignment = Alignment.CenterVertically) {
             Icon(Ion.Add, null, Modifier.size(22.dp), tint = Blue)
-            Text("New list", Modifier.padding(start = 12.dp), color = Blue, fontWeight = FontWeight.SemiBold)
+            Text("New folder", Modifier.padding(start = 12.dp), color = Blue, fontWeight = FontWeight.SemiBold)
         }
     }
     if (creating) NewListDialog(store) { creating = false }
@@ -898,7 +932,7 @@ private fun NewListDialog(store: Store, dismiss: () -> Unit) {
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            Text("New List", fontSize = 20.sp, fontWeight = FontWeight.Bold)
+            Text("New Folder", fontSize = 20.sp, fontWeight = FontWeight.Bold)
             Box(
                 Modifier.size(84.dp).clip(CircleShape).background(Background).clickable { picking = true },
                 contentAlignment = Alignment.Center,
@@ -906,7 +940,7 @@ private fun NewListDialog(store: Store, dismiss: () -> Unit) {
             Text("Tap to change emoji", color = Gray, fontSize = 12.sp)
             TextField(
                 name, { name = it }, Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)), singleLine = true,
-                placeholder = { Text("List name") },
+                placeholder = { Text("Folder name") },
                 colors = TextFieldDefaults.colors(
                     focusedContainerColor = Background, unfocusedContainerColor = Background,
                     focusedIndicatorColor = Color.Transparent, unfocusedIndicatorColor = Color.Transparent,
@@ -928,7 +962,7 @@ private fun NewListDialog(store: Store, dismiss: () -> Unit) {
 
 /** Every emoji the phone can draw, grouped by category. */
 @Composable
-private fun EmojiDialog(dismiss: () -> Unit, pick: (String) -> Unit) {
+fun EmojiDialog(dismiss: () -> Unit, pick: (String) -> Unit) {
     val latest by rememberUpdatedState(pick)
     Dialog(onDismissRequest = dismiss) {
         AndroidView(
