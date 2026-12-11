@@ -47,7 +47,7 @@ class Store(private val context: Context) {
     private var lastId = 0L
 
     val userLists: List<Pair<String, String>>
-        get() = customLists.map { "📋" to it }
+        get() = customLists.map { emojiFor(it) to it }
     val allLists: List<Pair<String, String>>
         get() = listOf("📥" to "Inbox") + userLists +
             (if (tasks.any { it.list == WONT_DO }) listOf("❎" to WONT_DO) else emptyList())
@@ -111,8 +111,21 @@ class Store(private val context: Context) {
         save()
     }
 
-    fun addList(name: String) {
-        if (allLists.none { it.second.equals(name, ignoreCase = true) }) customLists.add(name)
+    private fun emojiFor(name: String): String = prefs.getString("emoji:$name", null) ?: when (name) {
+        "Learning" -> "📖"
+        "Satgas" -> "🔴"
+        "Event Kampus" -> "🎉"
+        "Angkatan 2024" -> "🎖️"
+        "Personal" -> "🏠"
+        "Fitness" -> "🏃"
+        else -> "📋"
+    }
+
+    fun addList(name: String, emoji: String = "📋") {
+        if (allLists.none { it.second.equals(name, ignoreCase = true) }) {
+            prefs.edit().putString("emoji:$name", emoji).apply()
+            customLists.add(name)
+        }
         save()
     }
 
