@@ -35,9 +35,14 @@ data class Task(
     val pinned: Boolean = false,
     val tags: String = "",
     val subtasks: String = "",
+    /** One picture per line, see [Picture]. */
+    val images: String = "",
+    /** Ids of mentioned notes, comma separated. Notes read these to list their tasks. */
+    val links: String = "",
 )
 
-data class Note(val id: Long, val title: String, val body: String, val updated: Long = System.currentTimeMillis(), val tags: String = "")
+data class Note(val id: Long, val title: String, val body: String, val updated: Long = System.currentTimeMillis(), val tags: String = "",
+    val images: String = "", val marks: String = "")
 
 class Store(private val context: Context) {
     private val prefs = context.getSharedPreferences("lightdo", Context.MODE_PRIVATE)
@@ -62,6 +67,14 @@ class Store(private val context: Context) {
         prefs.edit().putBoolean("matrixView", matrixView).apply()
     }
 
+    var toolOrder by mutableStateOf(prefs.getString("toolOrder", "") ?: "")
+        private set
+
+    fun saveToolOrder(order: String) {
+        toolOrder = order
+        prefs.edit().putString("toolOrder", order).apply()
+    }
+
     fun toggleNoteRows() {
         noteRows = !noteRows
         prefs.edit().putBoolean("noteRows", noteRows).apply()
@@ -73,11 +86,13 @@ class Store(private val context: Context) {
                 if (it.has("due")) it.getLong("due") else null, it.getBoolean("done"),
                 it.optInt("quadrant", if (it.optBoolean("flag")) 1 else 0),
                 if (it.has("remind")) it.getLong("remind") else null,
-                it.optBoolean("pinned"), it.optString("tags"), it.optString("subtasks")))
+                it.optBoolean("pinned"), it.optString("tags"), it.optString("subtasks"),
+                it.optString("images"), it.optString("links")))
         }
         JSONArray(prefs.getString("notes", "[]")).forEachObject {
             val id = it.getLong("id")
-            notes.add(Note(id, it.getString("title"), it.getString("body"), it.optLong("updated", id), it.optString("tags")))
+            notes.add(Note(id, it.getString("title"), it.getString("body"), it.optLong("updated", id), it.optString("tags"),
+                it.optString("images"), it.optString("marks")))
         }
         val saved = JSONArray(prefs.getString("lists", "[]"))
         for (i in 0 until saved.length()) customLists.add(saved.getString(i))
@@ -132,7 +147,7 @@ class Store(private val context: Context) {
     /** Saves a note; a completely empty note is removed. */
     fun putNote(note: Note) {
         val i = notes.indexOfFirst { it.id == note.id }
-        if (note.title.isBlank() && note.body.isBlank()) {
+        if (note.title.isBlank() && note.body.isBlank() && note.images.isBlank()) {
             if (i >= 0) notes.removeAt(i)
         } else if (i >= 0) notes[i] = note else notes.add(0, note)
         save()
@@ -148,11 +163,13 @@ class Store(private val context: Context) {
         tasks.forEach {
             t.put(JSONObject().put("id", it.id).put("title", it.title).put("list", it.list)
                 .put("due", it.due).put("done", it.done).put("quadrant", it.quadrant).put("remind", it.remind).put("pinned", it.pinned)
-                .put("tags", it.tags).put("subtasks", it.subtasks))
+                .put("tags", it.tags).put("subtasks", it.subtasks)
+                .put("images", it.images).put("links", it.links))
         }
         val n = JSONArray()
         notes.forEach {
-            n.put(JSONObject().put("id", it.id).put("title", it.title).put("body", it.body).put("updated", it.updated).put("tags", it.tags))
+            n.put(JSONObject().put("id", it.id).put("title", it.title).put("body", it.body).put("updated", it.updated).put("tags", it.tags)
+                .put("images", it.images).put("marks", it.marks))
         }
         val l = JSONArray()
         customLists.forEach { l.put(it) }
