@@ -44,7 +44,9 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
@@ -107,11 +109,17 @@ fun LightDoApp(store: Store) {
     val editingNote = noteId
     val editingTask = store.tasks.firstOrNull { it.id == taskId }
     if (editingNote != null) {
-        Entrance { NoteEditor(store, editingNote, { noteId = null }) { id -> noteId = null; taskId = id } }
+        key(editingNote) {
+            Entrance {
+                NoteEditor(store, editingNote, { noteId = null }, { id -> noteId = id }) { id -> noteId = null; taskId = id }
+            }
+        }
         return
     }
     if (editingTask != null) {
-        Entrance { TaskDetail(store, editingTask, { taskId = null }) { id -> noteId = id } }
+        key(editingTask.id) {
+            Entrance { TaskDetail(store, editingTask, { taskId = null }, { id -> taskId = id }) { id -> noteId = id } }
+        }
         return
     }
 
@@ -628,29 +636,27 @@ private fun MoveSheet(store: Store, current: String, dismiss: () -> Unit, pick: 
     var query by remember { mutableStateOf("") }
     var creating by remember { mutableStateOf(false) }
 
-    ModalBottomSheet(onDismissRequest = dismiss, containerColor = Background) {
-        Column(
-            Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 20.dp).padding(bottom = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Text("Move to", fontSize = 20.sp, fontWeight = FontWeight.Bold)
-            OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth(), singleLine = true,
-                placeholder = { Text("Search") })
-            Group {
-                @Composable
-                fun Item(emoji: String, name: String) {
-                    if (!name.contains(query, ignoreCase = true)) return
-                    Row(Modifier.fillMaxWidth().clickable { pick(name) }.padding(horizontal = 14.dp, vertical = 11.dp),
-                        verticalAlignment = Alignment.CenterVertically) {
-                        Emoji(emoji)
-                        Spacer(Modifier.width(12.dp))
-                        Text(name, Modifier.weight(1f))
-                        if (name == current) Icon(Ion.Check, "Selected", tint = Blue)
-                    }
+    GlassSheet(dismiss) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("Move to", Modifier.weight(1f), fontSize = 20.sp, fontWeight = FontWeight.Bold)
+            Box(Modifier.size(32.dp).clip(CircleShape).background(Color(0xFFE6E6EB)).clickable(onClick = dismiss),
+                contentAlignment = Alignment.Center) { Icon(Ion.Close, "Close", Modifier.size(14.dp), tint = Gray) }
+        }
+        SheetField(query, { query = it }, "Search", Ion.Search)
+        Group {
+            val matches = store.allLists.filter { it.second.contains(query, ignoreCase = true) }
+            matches.forEachIndexed { i, (emoji, name) ->
+                if (i > 0) HorizontalDivider(Modifier.padding(start = 52.dp), color = Background)
+                Row(Modifier.fillMaxWidth().background(if (name == current) Color(0x140A7AFF) else Color.Transparent)
+                    .clickable { pick(name) }.padding(horizontal = 14.dp, vertical = 13.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    Emoji(emoji)
+                    Spacer(Modifier.width(14.dp))
+                    Text(name, Modifier.weight(1f))
+                    if (name == current) Icon(Ion.Check, "Selected", Modifier.size(20.dp), tint = Blue)
                 }
-                store.allLists.forEach { (emoji, name) -> Item(emoji, name) }
-                TextButton(onClick = { creating = true }, Modifier.padding(8.dp)) { Text("+ Add Folder") }
             }
+            TextButton(onClick = { creating = true }, Modifier.padding(8.dp)) { Text("+ Add Folder") }
         }
     }
     if (creating) NewListDialog(store) { creating = false }
@@ -730,7 +736,13 @@ private fun ActionTile(label: String, icon: ImageVector, color: Color, onClick: 
     }
 
 @Composable
-private fun TaskDetail(store: Store, task: Task, close: () -> Unit, openNote: (Long) -> Unit) {
+private fun TaskDetail(
+    store: Store,
+    task: Task,
+    close: () -> Unit,
+    openTask: (Long) -> Unit,
+    openNote: (Long) -> Unit,
+) {
     var title by rememberSaveable(task.id) { mutableStateOf(task.title) }
     var pickDate by remember { mutableStateOf(false) }
     var pickList by remember { mutableStateOf(false) }
@@ -738,9 +750,16 @@ private fun TaskDetail(store: Store, task: Task, close: () -> Unit, openNote: (L
     var tagging by remember { mutableStateOf(false) }
     var mentioning by remember { mutableStateOf(false) }
     var sharing by remember { mutableStateOf(false) }
-    var desc by rememberSaveable(task.id) { mutableStateOf(task.desc) }
+    var desc by rememberSaveable(task.id, stateSaver = TextFieldValue.Saver) {
+        mutableStateOf(TextFieldValue(task.desc, TextRange(task.desc.length)))
+    }
     val pickImage = rememberImagePicker { store.update(task.copy(images = addPicture(task.images, it))) }
-    val mentioned = store.notes.filter { it.id in linkIds(task.links) }.map { it.id to it.title.ifBlank { "Text note" } }
+    val mentioned = mentionables(store, task.id).filter { it.id in linkIds(task.links) }.map { it.id to it.name }
+    fun link(id: Long) = store.update(
+        (store.tasks.firstOrNull { it.id == task.id } ?: task).let {
+            it.copy(links = (linkIds(it.links) + id).distinct().joinToString(","))
+        },
+    )
     BackHandler(onBack = close)
     val askReminder = rememberReminderPicker { store.update(task.copy(remind = it)) }
 
@@ -782,8 +801,14 @@ private fun TaskDetail(store: Store, task: Task, close: () -> Unit, openNote: (L
                     textStyle = TextStyle(fontSize = 22.sp, fontWeight = FontWeight.Bold),
                     placeholder = { Text("What would you like to do?") })
                 HorizontalDivider(Modifier.padding(horizontal = 16.dp), color = Background)
-                TextField(desc, { desc = it; store.update(task.copy(desc = it)) }, Modifier.fillMaxWidth(),
-                    colors = plainField(), placeholder = { Text("Add note or description…", color = Gray) })
+                TextField(desc, { desc = it; store.update(task.copy(desc = it.text)) }, Modifier.fillMaxWidth(),
+                    colors = plainField(), placeholder = { Text("Add note or description… (@ to mention)", color = Gray) })
+                mentionQuery(desc)?.let { (start, query) ->
+                    MentionSuggestions(mentionables(store, task.id), query) { mention ->
+                        desc = insertMention(desc, start, mention)
+                        store.update(task.copy(desc = desc.text, links = (linkIds(task.links) + mention.id).distinct().joinToString(",")))
+                    }
+                }
                 if (tagList(task.tags).isNotEmpty()) {
                     Row(Modifier.fillMaxWidth().clickable { tagging = true }.padding(horizontal = 16.dp, vertical = 6.dp),
                         horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -795,7 +820,7 @@ private fun TaskDetail(store: Store, task: Task, close: () -> Unit, openNote: (L
                         }
                     }
                 }
-                MentionChips(mentioned, openNote) { id ->
+                MentionChips(mentioned, { id -> if (store.tasks.any { it.id == id }) openTask(id) else openNote(id) }) { id ->
                     store.update(task.copy(links = (linkIds(task.links) - id).joinToString(",")))
                 }
                 Pictures(task.images) { store.update(task.copy(images = it)) }
@@ -815,10 +840,8 @@ private fun TaskDetail(store: Store, task: Task, close: () -> Unit, openNote: (L
 
     if (tagging) TagDialog(store, task.tags, { store.update(task.copy(tags = it)) }) { tagging = false }
     if (mentioning) {
-        MentionDialog("Mention a note",
-            store.notes.filter { it.id !in linkIds(task.links) }.map { it.id to it.title.ifBlank { "Text note" } },
-            { mentioning = false }) {
-            store.update(task.copy(links = (linkIds(task.links) + it).joinToString(",")))
+        MentionSheet(mentionables(store, task.id), { mentioning = false }) {
+            link(it.id)
             mentioning = false
         }
     }
