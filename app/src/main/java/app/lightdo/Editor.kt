@@ -300,7 +300,13 @@ private fun DrawDialog(dismiss: () -> Unit, done: (Bitmap) -> Unit) {
 // ---- editor ----
 
 @Composable
-fun NoteEditor(store: Store, id: Long, close: () -> Unit, openTask: (Long) -> Unit) {
+fun NoteEditor(
+    store: Store,
+    id: Long,
+    close: () -> Unit,
+    openNote: (Long) -> Unit,
+    openTask: (Long) -> Unit,
+) {
     val existing = store.notes.firstOrNull { it.id == id }
     val context = LocalContext.current
     var title by rememberSaveable(id) { mutableStateOf(existing?.title ?: "") }
@@ -314,12 +320,15 @@ fun NoteEditor(store: Store, id: Long, close: () -> Unit, openTask: (Long) -> Un
     var drawing by remember { mutableStateOf(false) }
     var arranging by remember { mutableStateOf(false) }
     var mentioning by remember { mutableStateOf(false) }
+    var links by rememberSaveable(id) { mutableStateOf(existing?.links ?: "") }
+    var editingPicture by remember { mutableStateOf(-1) }
+    var movingPicture by remember { mutableStateOf(-1) }
     var tagging by remember { mutableStateOf(false) }
     var sharing by remember { mutableStateOf(false) }
     var menu by remember { mutableStateOf<String?>(null) }
 
     // Saved on every change so nothing is lost if the app is closed.
-    fun save() = store.putNote(Note(id, title, body.text, tags = tags, images = images, marks = savedMarks))
+    fun save() = store.putNote(Note(id, title, body.text, tags = tags, images = images, marks = savedMarks, links = links))
     val pickImage = rememberImagePicker { images = addPicture(images, it); save() }
     BackHandler(onBack = close)
 
@@ -392,11 +401,28 @@ fun NoteEditor(store: Store, id: Long, close: () -> Unit, openTask: (Long) -> Un
             )
             "draw" -> drawing = true
             "image" -> pickImage()
-            "mention" -> mentioning = true
+            "mention" -> if (checklist) {
+                mentioning = true
+            } else {
+                val at = body.selection.min
+                val space = if (at > 0 && !body.text[at - 1].isWhitespace()) " " else ""
+                val text = body.text.substring(0, at) + space + "@" + body.text.substring(body.selection.max)
+                edit(TextFieldValue(text, TextRange(at + space.length + 1)))
+            }
         }
     }
 
-    val mentions = store.tasks.filter { id in linkIds(it.links) }.map { it.id to it.title }
+    // Things this note mentions, plus tasks that mention this note.
+    val mentions = mentionables(store, id).filter { item ->
+        item.id in linkIds(links) || (item.kind == "Task" && store.tasks.any { it.id == item.id && id in linkIds(it.links) })
+    }
+    val openMention: (Long) -> Unit = { target ->
+        if (store.tasks.any { it.id == target }) openTask(target) else openNote(target)
+    }
+    val link: (Mention) -> Unit = { mention ->
+        links = (linkIds(links) + mention.id).distinct().joinToString(",")
+        save()
+    }
 
     Column(Modifier.fillMaxSize().background(Card).systemBarsPadding().imePadding()) {
         Row(Modifier.padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -411,6 +437,12 @@ fun NoteEditor(store: Store, id: Long, close: () -> Unit, openTask: (Long) -> Un
             }
         }
 
+        val placed: (Int, Int, Int) -> Unit = { index, x, y ->
+            val list = pictures(images).toMutableList()
+            list[index] = list[index].copy(x = x, y = y)
+            images = encodePictures(list)
+            save()
+        }
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
             TextField(title, { title = it; save() }, Modifier.fillMaxWidth(), singleLine = true,
                 colors = plainField(), textStyle = TextStyle(fontSize = 24.sp, fontWeight = FontWeight.Bold),
@@ -426,28 +458,66 @@ fun NoteEditor(store: Store, id: Long, close: () -> Unit, openTask: (Long) -> Un
                     }
                 }
             }
-            MentionChips(mentions, openTask) { taskId ->
-                store.tasks.firstOrNull { it.id == taskId }?.let { task ->
+            MentionChips(mentions.map { it.id to it.name }, openMention) { target ->
+                links = (linkIds(links) - target).joinToString(",")
+                store.tasks.firstOrNull { it.id == target }?.let { task ->
                     store.update(task.copy(links = (linkIds(task.links) - id).joinToString(",")))
                 }
+                save()
             }
+            InlinePictures(images, "above") { editingPicture = it }
             if (checklist) {
                 Checklist(body.text) { setText(it) }
             } else {
-                Box(Modifier.fillMaxWidth().padding(16.dp)) {
-                    if (body.text.isEmpty()) Text("Start writing…", color = Gray)
-                    BasicTextField(
-                        value = body,
-                        onValueChange = { edit(it) },
-                        modifier = Modifier.fillMaxWidth().heightIn(min = 160.dp),
-                        textStyle = TextStyle(fontSize = 16.sp, color = Color.Black),
-                        visualTransformation = MarkStyles(marks),
-                    )
+                val all = pictures(images)
+                Box(Modifier.fillMaxWidth().then(if (all.any { it.floating }) Modifier.heightIn(min = 420.dp) else Modifier)) {
+                    all.forEachIndexed { i, picture ->
+                        if (picture.mode == "behind" && movingPicture != i) {
+                            key(picture.file) {
+                                FloatingPicture(picture, false, { x, y -> placed(i, x, y) }) { editingPicture = i }
+                            }
+                        }
+                    }
+                    Box(Modifier.fillMaxWidth().padding(16.dp)) {
+                        if (body.text.isEmpty()) Text("Start writing…", color = Gray)
+                        BasicTextField(
+                            value = body,
+                            onValueChange = { edit(it) },
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 160.dp),
+                            textStyle = TextStyle(fontSize = 16.sp, color = Color.Black),
+                            visualTransformation = MarkStyles(marks),
+                        )
+                    }
+                    all.forEachIndexed { i, picture ->
+                        if (picture.mode == "front" || (picture.mode == "behind" && movingPicture == i)) {
+                            key(picture.file) {
+                                FloatingPicture(picture, movingPicture == i, { x, y -> placed(i, x, y) }) { editingPicture = i }
+                            }
+                        }
+                    }
                 }
             }
-            Pictures(images) { images = it; save() }
+            InlinePictures(images, "below") { editingPicture = it }
+            // Pictures behind the text cannot be tapped, so they are listed here.
+            pictures(images).forEachIndexed { i, picture ->
+                if (picture.mode == "behind") {
+                    TextButton(onClick = { editingPicture = i }) { Text("Edit background picture ${i + 1}") }
+                }
+            }
         }
 
+        val query = if (checklist) null else mentionQuery(body)
+        if (query != null) {
+            MentionSuggestions(mentionables(store, id), query.second) { mention ->
+                edit(insertMention(body, query.first, mention))
+                link(mention)
+            }
+        }
+        if (movingPicture >= 0) {
+            TextButton(onClick = { movingPicture = -1 }, Modifier.align(Alignment.CenterHorizontally)) {
+                Text("Done moving picture")
+            }
+        }
         if (menu != null) {
             Row(Modifier.fillMaxWidth().background(Background).horizontalScroll(rememberScrollState()).padding(8.dp),
                 verticalAlignment = Alignment.CenterVertically) {
@@ -489,13 +559,14 @@ fun NoteEditor(store: Store, id: Long, close: () -> Unit, openTask: (Long) -> Un
         }
     }
     if (mentioning) {
-        MentionDialog("Mention a task", store.tasks.filter { id !in linkIds(it.links) }.map { it.id to it.title },
-            { mentioning = false }) { taskId ->
-            store.tasks.firstOrNull { it.id == taskId }?.let { task ->
-                store.update(task.copy(links = (linkIds(task.links) + id).joinToString(",")))
-            }
-            save()
+        MentionSheet(mentionables(store, id), { mentioning = false }) {
+            link(it)
             mentioning = false
+        }
+    }
+    if (editingPicture >= 0) {
+        PictureEditor(images, editingPicture, true, { images = it; save() }, { movingPicture = editingPicture }) {
+            editingPicture = -1
         }
     }
 }
