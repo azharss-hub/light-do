@@ -35,22 +35,29 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalDateTime
+import java.time.YearMonth
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 val Blue = Color(0xFF0A7AFF)
 val Pink = Color(0xFFFF2D6F)
-val Background = Color(0xFFF2F2F7)
+val Background = Color(0xFFF5F5F9)
 val Card = Color.White
 val Gray = Color(0xFF8E8E93)
 
 private val Red = Color(0xFFE5484D)
+
+/** Rounded surface with a soft, optionally tinted shadow. */
+private fun Modifier.raised(radius: Dp, glow: Color = Color(0x40000000), elevation: Dp = 8.dp) =
+    shadow(elevation, RoundedCornerShape(radius), ambientColor = glow, spotColor = glow)
+        .clip(RoundedCornerShape(radius))
 
 private enum class Tab(val label: String, val icon: ImageVector) {
     Home("Home", Ion.Home),
@@ -77,6 +84,7 @@ fun LightDoApp(store: Store) {
     var noteId by rememberSaveable { mutableStateOf<Long?>(null) }
     var taskId by rememberSaveable { mutableStateOf<Long?>(null) }
     var adding by rememberSaveable { mutableStateOf(false) }
+    var day by rememberSaveable { mutableStateOf(LocalDate.now().toEpochDay()) }
 
     val editingNote = noteId
     val editingTask = store.tasks.firstOrNull { it.id == taskId }
@@ -113,12 +121,17 @@ fun LightDoApp(store: Store) {
                             else -> store.tasks.filter { it.list == list }
                         }
                         Title(list)
-                        TextButton(onClick = { store.toggleMatrixView() }) {
-                            Text(if (store.matrixView) "Layout: Matrix" else "Layout: List")
+                        if (list == "Reminders") {
+                            val upcoming = store.tasks.filter { it.remind != null && !it.done }.sortedBy { it.remind }
+                            TaskGroup(store, upcoming, openTask)
+                        } else {
+                            TextButton(onClick = { store.toggleMatrixView() }) {
+                                Text(if (store.matrixView) "Layout: Matrix" else "Layout: List")
+                            }
+                            if (store.matrixView) Matrix(store, shown, openTask) else TaskGroup(store, shown, openTask)
                         }
-                        if (store.matrixView) Matrix(store, shown, openTask) else TaskGroup(store, shown, openTask)
                     }
-                    tab == Tab.Home -> Home(store, { openList = it }, { go(Tab.Notes) })
+                    tab == Tab.Home -> Home(store, { openList = it }, { go(Tab.Notes) }, { go(Tab.Search) })
                     tab == Tab.Lists -> {
                         Title("Lists")
                         Group { Row2("All Tasks", "List or Eisenhower matrix") { openList = "All Tasks" } }
@@ -126,7 +139,7 @@ fun LightDoApp(store: Store) {
                         AddList(store)
                     }
                     tab == Tab.Notes -> Notes(store, { go(Tab.Search) }) { noteId = it }
-                    tab == Tab.Calendar -> CalendarScreen(store, openTask)
+                    tab == Tab.Calendar -> CalendarScreen(store, day, { day = it }, openTask)
                     else -> SearchScreen(store, openTask) { noteId = it }
                 }
                 Spacer(Modifier.navigationBarsPadding().height(150.dp))
@@ -140,6 +153,7 @@ fun LightDoApp(store: Store) {
         ) {
             FloatingActionButton(
                 { if (onNotes) noteId = store.newId() else adding = true },
+                modifier = Modifier.shadow(14.dp, CircleShape, ambientColor = Blue, spotColor = Blue),
                 containerColor = Blue, contentColor = Color.White, shape = CircleShape,
             ) { Icon(if (onNotes) Ion.Compose else Ion.Add, if (onNotes) "New note" else "Add task") }
             Row(
@@ -148,7 +162,9 @@ fun LightDoApp(store: Store) {
                 Tab.entries.forEach {
                     val color = if (it == tab) Pink else Gray
                     Column(
-                        Modifier.weight(1f).clip(CircleShape).clickable { go(it) }.padding(vertical = 5.dp),
+                        Modifier.weight(1f).clip(CircleShape)
+                            .background(if (it == tab) Color(0xFFEDEDF2) else Color.Transparent)
+                            .clickable { go(it) }.padding(vertical = 6.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
                         Icon(it.icon, null, Modifier.size(22.dp), tint = color)
@@ -161,7 +177,12 @@ fun LightDoApp(store: Store) {
 
     if (adding) {
         val start = openList?.takeIf { name -> store.allLists.any { it.second == name } } ?: "Inbox"
-        QuickAdd(store, start, openList == "Today", { adding = false }) { id, expand ->
+        val startDue = when {
+            openList == "Today" -> LocalDate.now().toEpochDay()
+            openList == null && tab == Tab.Calendar -> day
+            else -> null
+        }
+        QuickAdd(store, start, startDue, { adding = false }) { id, expand ->
             adding = false
             if (expand) taskId = id
         }
@@ -178,7 +199,7 @@ private fun Header(text: String) =
 
 @Composable
 private fun Group(content: @Composable ColumnScope.() -> Unit) =
-    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Card), content = content)
+    Column(Modifier.fillMaxWidth().raised(18.dp).background(Card), content = content)
 
 @Composable
 private fun Row2(title: String, subtitle: String, emoji: String? = null, onClick: () -> Unit) =
@@ -195,45 +216,71 @@ private fun Row2(title: String, subtitle: String, emoji: String? = null, onClick
     }
 
 @Composable
-private fun Home(store: Store, openList: (String) -> Unit, openNotes: () -> Unit) {
-    Title("Tasks")
+private fun Home(store: Store, openList: (String) -> Unit, openNotes: () -> Unit, search: () -> Unit) {
+    Row(verticalAlignment = Alignment.Bottom) {
+        Box(Modifier.weight(1f)) { Title("Tasks") }
+        IconButton(onClick = search) { Icon(Ion.SearchLine, "Search", Modifier.size(28.dp)) }
+        IconButton(onClick = { openList("Reminders") }) { Icon(Ion.Bell, "Reminders", Modifier.size(28.dp)) }
+    }
     val focus = store.tasks.filter { !it.done && it.list != WONT_DO }.minByOrNull { it.due ?: Long.MAX_VALUE }
     Column(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp))
+        Modifier.fillMaxWidth().raised(26.dp, Pink, 18.dp)
             .background(Brush.linearGradient(listOf(Color(0xFF00C6C2), Pink, Color(0xFFFF9500))))
-            .clickable { focus?.let { openList(it.list) } }.padding(18.dp),
+            .clickable { focus?.let { openList(it.list) } }.padding(22.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Text("Today's Focus", color = Color.White, fontWeight = FontWeight.SemiBold)
-        Text(focus?.title ?: "All clear", color = Color.White, fontSize = 26.sp, fontWeight = FontWeight.Bold)
+        Text(focus?.title ?: "All clear", color = Color.White, fontSize = 30.sp, fontWeight = FontWeight.Bold,
+            maxLines = 2, overflow = TextOverflow.Ellipsis)
         Text(
             focus?.let { it.list + (it.due?.let { d -> " • " + dueLabel(d) } ?: "") } ?: "Nothing left to do",
-            color = Color.White,
+            color = Color.White.copy(alpha = 0.85f),
         )
     }
 
     Header("Quick Lists")
     val today = LocalDate.now().toEpochDay()
-    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+    Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
         QuickCard("Today", store.tasks.count { !it.done && it.due != null && it.due <= today && it.list != WONT_DO },
-            listOf(Blue, Color(0xFF22C1FF)), Modifier.weight(1f)) { openList("Today") }
+            listOf(Blue, Color(0xFF22C1FF)), Ion.Month, Modifier.weight(1f)) { openList("Today") }
         QuickCard("Inbox", store.tasks.count { !it.done && it.list == "Inbox" },
-            listOf(Color(0xFF9B4DE8), Color(0xFF5B86E5)), Modifier.weight(1f)) { openList("Inbox") }
+            listOf(Color(0xFF9B4DE8), Color(0xFF5B86E5)), Ion.Tray, Modifier.weight(1f)) { openList("Inbox") }
     }
-    Group { Row2("Notes", "Quick Notes & Ideas", "📝", openNotes) }
+    Group {
+        Row(Modifier.fillMaxWidth().clickable(onClick = openNotes).padding(16.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            Emoji("📝", 36.dp)
+            Column(Modifier.weight(1f).padding(start = 14.dp)) {
+                Text("Notes", fontWeight = FontWeight.SemiBold, fontSize = 17.sp)
+                Text("Quick Notes & Ideas", color = Gray, fontSize = 13.sp)
+            }
+            Icon(Ion.Next, null, Modifier.size(18.dp), tint = Color(0xFFC7C7CC))
+        }
+    }
     Header("My Lists")
     if (store.userLists.isNotEmpty()) ListGroup(store, store.userLists, openList)
     AddList(store)
 }
 
 @Composable
-private fun QuickCard(title: String, count: Int, colors: List<Color>, modifier: Modifier, onClick: () -> Unit) =
-    Column(
-        modifier.clip(RoundedCornerShape(18.dp)).background(Brush.linearGradient(colors))
-            .clickable(onClick = onClick).padding(14.dp),
+private fun QuickCard(
+    title: String,
+    count: Int,
+    colors: kotlin.collections.List<Color>,
+    icon: ImageVector,
+    modifier: Modifier,
+    onClick: () -> Unit,
+) =
+    Row(
+        modifier.raised(22.dp, colors.first(), 12.dp).background(Brush.linearGradient(colors))
+            .clickable(onClick = onClick).padding(horizontal = 18.dp, vertical = 20.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(title, color = Color.White, fontWeight = FontWeight.Bold)
-        Text(if (count == 1) "1 task" else "$count tasks", color = Color.White)
+        Column(Modifier.weight(1f)) {
+            Text(title, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 17.sp)
+            Text(if (count == 1) "1 task" else "$count tasks", color = Color.White.copy(alpha = 0.9f))
+        }
+        Icon(icon, null, Modifier.size(28.dp), tint = Color.White)
     }
 
 @Composable
@@ -353,14 +400,66 @@ private fun Notes(store: Store, search: () -> Unit, open: (Long) -> Unit) {
 }
 
 @Composable
-private fun CalendarScreen(store: Store, open: (Long) -> Unit) {
+private fun CalendarScreen(store: Store, selected: Long, select: (Long) -> Unit, open: (Long) -> Unit) {
+    val today = LocalDate.now()
+    val month = YearMonth.from(LocalDate.ofEpochDay(selected))
+    fun show(target: YearMonth) =
+        select((if (target == YearMonth.from(today)) today else target.atDay(1)).toEpochDay())
+    val dated = store.tasks.filter { it.due != null && it.list != WONT_DO }.groupBy { it.due!! }
+
     Title("Calendar")
-    val dated = store.tasks.filter { it.due != null && it.list != WONT_DO }.groupBy { it.due!! }.toSortedMap()
-    if (dated.isEmpty()) Text("No scheduled tasks", color = Gray)
-    dated.forEach { (day, tasks) ->
-        Header(dueLabel(day))
-        TaskGroup(store, tasks, open)
+    Group {
+        Row(Modifier.padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(month.format(DateTimeFormatter.ofPattern("MMMM yyyy", Locale.ENGLISH)),
+                Modifier.weight(1f).padding(start = 8.dp), fontWeight = FontWeight.Bold, fontSize = 18.sp)
+            IconButton(onClick = { show(month.minusMonths(1)) }) {
+                Icon(Ion.Prev, "Previous month", Modifier.size(20.dp), tint = Blue)
+            }
+            IconButton(onClick = { show(month.plusMonths(1)) }) {
+                Icon(Ion.Next, "Next month", Modifier.size(20.dp), tint = Blue)
+            }
+        }
+        Row(Modifier.padding(horizontal = 6.dp)) {
+            listOf("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun").forEach {
+                Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                    Text(it, color = Gray, fontSize = 12.sp)
+                }
+            }
+        }
+        val blanks = month.atDay(1).dayOfWeek.value - 1
+        val cells: kotlin.collections.List<LocalDate?> =
+            kotlin.collections.List<LocalDate?>(blanks) { null } + (1..month.lengthOfMonth()).map { month.atDay(it) }
+        cells.chunked(7).forEach { week ->
+            Row(Modifier.padding(horizontal = 6.dp)) {
+                for (i in 0 until 7) {
+                    val date = week.getOrNull(i)
+                    Box(Modifier.weight(1f).height(48.dp), contentAlignment = Alignment.Center) {
+                        if (date != null) {
+                            val epoch = date.toEpochDay()
+                            val chosen = epoch == selected
+                            Column(
+                                Modifier.size(42.dp).clip(CircleShape)
+                                    .background(if (chosen) Blue else Color.Transparent)
+                                    .clickable { select(epoch) },
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.Center,
+                            ) {
+                                Text("${date.dayOfMonth}",
+                                    color = if (chosen) Color.White else if (date == today) Pink else Color.Black,
+                                    fontWeight = if (date == today) FontWeight.Bold else FontWeight.Normal)
+                                val hasTask = dated[epoch]?.any { !it.done } == true
+                                Box(Modifier.size(5.dp).background(
+                                    if (!hasTask) Color.Transparent else if (chosen) Color.White else Pink, CircleShape))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Spacer(Modifier.height(8.dp))
     }
+    Header(dueLabel(selected))
+    TaskGroup(store, dated[selected].orEmpty(), open)
 }
 
 @Composable
@@ -535,13 +634,13 @@ private fun MoveSheet(store: Store, current: String, dismiss: () -> Unit, pick: 
 private fun QuickAdd(
     store: Store,
     startList: String,
-    startToday: Boolean,
+    startDue: Long?,
     dismiss: () -> Unit,
     added: (Long, Boolean) -> Unit,
 ) {
     var title by rememberSaveable { mutableStateOf("") }
     var list by rememberSaveable { mutableStateOf(startList) }
-    var due by rememberSaveable { mutableStateOf(if (startToday) LocalDate.now().toEpochDay() else null) }
+    var due by rememberSaveable { mutableStateOf(startDue) }
     var quadrant by rememberSaveable { mutableStateOf(0) }
     var pickDate by remember { mutableStateOf(false) }
     var pickList by remember { mutableStateOf(false) }
@@ -737,25 +836,35 @@ private fun Matrix(store: Store, tasks: kotlin.collections.List<Task>, open: (Lo
 
 @Composable
 private fun AddList(store: Store) {
+    var editing by rememberSaveable { mutableStateOf(false) }
     var name by rememberSaveable { mutableStateOf("") }
     var emoji by rememberSaveable { mutableStateOf("📋") }
     fun add() {
         if (name.isNotBlank()) store.addList(name.trim(), emoji)
         name = ""
         emoji = "📋"
+        editing = false
     }
-    OutlinedTextField(name, { name = it }, Modifier.fillMaxWidth(), singleLine = true,
-        placeholder = { Text("+ New list") },
-        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-        keyboardActions = KeyboardActions(onDone = { add() }))
-    if (name.isNotBlank()) {
-        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            listEmoji.forEach {
-                Box(Modifier.clip(CircleShape).background(if (it == emoji) Card else Color.Transparent)
-                    .clickable { emoji = it }.padding(8.dp)) { Emoji(it, 28.dp) }
+    Group {
+        if (!editing) {
+            Row(Modifier.fillMaxWidth().clickable { editing = true }.padding(18.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                Icon(Ion.Add, null, Modifier.size(22.dp), tint = Blue)
+                Text("New list", Modifier.padding(start = 12.dp), color = Blue, fontWeight = FontWeight.SemiBold)
             }
+        } else {
+            TextField(name, { name = it }, Modifier.fillMaxWidth(), singleLine = true, colors = plainField(),
+                placeholder = { Text("List name") },
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                keyboardActions = KeyboardActions(onDone = { add() }))
+            Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp)) {
+                listEmoji.forEach {
+                    Box(Modifier.clip(CircleShape).background(if (it == emoji) Background else Color.Transparent)
+                        .clickable { emoji = it }.padding(8.dp)) { Emoji(it, 28.dp) }
+                }
+            }
+            TextButton(onClick = { add() }, Modifier.padding(8.dp)) { Text(if (name.isBlank()) "Cancel" else "Create list") }
         }
-        TextButton(onClick = { add() }) { Text("Create list") }
     }
 }
 
